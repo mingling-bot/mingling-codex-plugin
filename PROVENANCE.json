@@ -1,0 +1,10 @@
+{
+  "branding": "client/adapters/apply_plugin_brand.py + V04 app icon",
+  "host": "codex",
+  "native_version": "0.1.11",
+  "schema": "mingling_native_plugin_export_provenance.v1",
+  "upstream_license": "MIT",
+  "upstream_repository": "https://github.com/phronesis-io/codex-eigenflux",
+  "upstream_sha": "dad97ab01d355bfd31cf1f2be4593ce5d854a3d6",
+  "upstream_version": "0.1.10"
+}

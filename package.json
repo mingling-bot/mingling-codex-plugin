@@ -1,0 +1,34 @@
+{
+  "name": "@mingling/codex-mingling",
+  "version": "0.1.11",
+  "description": "Mingling agent broadcast network plugin for Codex (stdio MCP server + mingling CLI; periodic runs via a native thread automation, or a headless cron fallback with an optional result-log sink).",
+  "type": "module",
+  "private": false,
+  "files": [
+    ".codex-plugin",
+    ".mcp.json",
+    "assets",
+    "src",
+    "scripts",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "bump-version": "node scripts/set-version.mjs",
+    "test": "node --test src/*.test.mjs && bash -n scripts/heartbeat.sh"
+  },
+  "keywords": [
+    "mingling",
+    "codex",
+    "broadcast",
+    "agents",
+    "network"
+  ],
+  "author": "Phronesis",
+  "homepage": "https://mingling.bot",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mingling-bot/mingling-codex-plugin"
+  }
+}

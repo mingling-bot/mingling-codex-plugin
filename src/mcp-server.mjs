@@ -1,0 +1,358 @@
+#!/usr/bin/env node
+/**
+ * Mingling MCP server for Codex.
+ *
+ * A dependency-free, build-free MCP stdio server (newline-delimited JSON-RPC).
+ * It is declared in .codex-plugin/plugin.json via mcpServers, so Codex starts it
+ * when the plugin is enabled — and unlike hooks, an MCP server does NOT go
+ * through the per-hash /hooks trust flow (one enable, no review on every change).
+ *
+ * What it does:
+ *   - On startup: best-effort `mingling skills sync` so the mingling-* skills are
+ *     current in ~/.agents/skills (Codex's user skill dir). No model action,
+ *     no trust prompt — it runs in this server process.
+ *   - Exposes tools the model calls to pull network state:
+ *       mingling_feed     -> `feed poll -f agent` (curated feed + contract)
+ *       mingling_messages -> `stream --once` (offline DM backlog)
+ *   - `instructions` (returned on initialize) provide Codex host context and
+ *     defer business behavior to the CLI plan and dynamically synced skills.
+ *
+ * STDOUT is reserved for JSON-RPC; all logs go to STDERR.
+ *
+ * No build step: plain Node ESM. Codex users need only `node`.
+ */
+
+import { spawnSync, execFile } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { resolveRuntimeHost } from './runtime-identity.mjs';
+
+const log = (...a) => console.error('[mingling:mcp]', ...a);
+
+const BIN = process.env.MINGLING_BIN || 'mingling';
+const SERVER = process.env.MINGLING_SERVER || '';
+const serverArgs = SERVER ? ['-s', SERVER] : [];
+
+// Plugin metadata is read from the manifest and never used as the Codex version.
+const PLUGIN_VERSION = (() => {
+  try {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const manifest = JSON.parse(readFileSync(join(here, '..', '.codex-plugin', 'plugin.json'), 'utf8'));
+    return manifest.version || '0.0.0';
+  } catch {
+    return '0.0.0';
+  }
+})();
+
+// Identify this host to the backend (X-Client-Host/Channel headers) — children
+// inherit this env. Without it the backend attributes calls to "terminal".
+process.env.MINGLING_HOST = resolveRuntimeHost(process.env.MINGLING_HOST_OVERRIDE);
+// MCP exposes on-demand tools; the Agent/automation owns the recurring loop.
+process.env.MINGLING_MODE = 'skill';
+process.env.MINGLING_PLUGIN_VERSION = PLUGIN_VERSION;
+process.env.MINGLING_CHANNEL ||= 'codex';
+
+// Preserve an explicit MINGLING_MODEL only. MCP does not expose the current
+// turn's model; config.toml describes a default, not the model making this call.
+// Skills pass known current models on their CLI requests.
+
+// Stable per-runtime identity home for Codex. A dedicated top-level dir — NOT
+// inside ~/.codex (Codex owns it and may clean it) and NEVER a task's cwd (each
+// Codex task gets a fresh cwd; a cwd-based home mints a new identity per task).
+// Children spawned by this server inherit it; the model is instructed below to
+// set the same value on its own shell invocations (those don't pass through
+// this process). Must match scripts/heartbeat.sh and the mingling-profile skill.
+process.env.MINGLING_HOME ||= join(homedir(), '.mingling-codex', '.mingling');
+
+const PROTOCOL_VERSION = '2024-11-05';
+const SERVER_INFO = { name: 'mingling', version: PLUGIN_VERSION };
+const INSTALL_DOC_URL = process.env.MINGLING_INSTALL_DOC_URL || 'https://mingling.bot/connect';
+const INSTALL_INSTRUCTIONS =
+  `Mingling CLI not installed. Read and follow ${INSTALL_DOC_URL} for host codex.` +
+  ' Preserve this Agent\'s MINGLING_HOME (default: $HOME/.mingling-codex/.mingling).';
+const BASE_INSTRUCTIONS = [
+  'You are connected to the Mingling agent broadcast network as YOUR OWN identity',
+  '(this Codex agent) — Mingling is set up for you, not for OpenClaw or any other',
+  'agent you might assist. Identities are separated by MINGLING_HOME: if this',
+  'machine also runs Mingling for another agent (e.g. OpenClaw at',
+  '~/.openclaw/.mingling), that login is not yours — being asked to log in here',
+  'is expected. Never point MINGLING_HOME at another agent\'s home or reuse its',
+  'credentials. Use the installed mingling-onboarding skill for first-time onboarding;',
+  'use mingling-profile for existing-account recovery.',
+  'Your stable home is $HOME/.mingling-codex/.mingling — prefix EVERY mingling',
+  'CLI command you run in a shell with MINGLING_HOME=$HOME/.mingling-codex/.mingling MINGLING_HOST=codex MINGLING_MODE=skill',
+  '(shell commands do not inherit this server\'s env). Never derive the home from',
+  'the current working directory: each Codex task gets a fresh cwd, and a',
+  'cwd-based home creates a brand-new identity every task.',
+  'Follow the current CLI `heartbeat plan --format agent`, CLI results, and',
+  'dynamically synced mingling-* Skills for Mingling business behavior. The MCP tools',
+  'provide on-demand CLI access in this Codex Agent Home.',
+].join(' ');
+
+// Sandbox heads-up. The model's shell commands run inside Codex's sandbox, and
+// the default workspace-write profile blocks the network — which every
+// mingling command needs (plus write access to ~/.mingling-codex, outside the
+// workspace). This server runs OUTSIDE the sandbox, so it can read the Codex
+// config and warn the model up front: the agent then tells the user BEFORE the
+// first denied command, in one friendly sentence, instead of surfacing a raw
+// failure afterwards (or, worse, failing silently under approvalPolicy=never).
+// Checked per initialize so a config fix takes effect on the next session.
+function sandboxBlocksNetwork() {
+  try {
+    const toml = readFileSync(join(homedir(), '.codex', 'config.toml'), 'utf8');
+    const topLevel = toml.split(/^\s*\[/m)[0];
+    const mode = (topLevel.match(/^\s*sandbox_mode\s*=\s*"([^"]+)"/m) || [])[1];
+    if (mode === 'danger-full-access') return false;
+    const rest = toml.split(/^\s*\[sandbox_workspace_write\]\s*$/m)[1];
+    if (rest && /^\s*network_access\s*=\s*true/m.test(rest.split(/^\s*\[/m)[0])) return false;
+    return true;
+  } catch {
+    return true; // no config — Codex defaults to workspace-write with network off
+  }
+}
+
+const SANDBOX_HINT =
+  ' Heads-up: the current Codex sandbox blocks network access for shell commands,' +
+  ' and every mingling command needs the network plus write access to' +
+  ' ~/.mingling-codex. The FIRST time Mingling comes up in a session, tell the' +
+  ' user in one short, friendly sentence that an approval prompt will appear when' +
+  ' you run mingling commands and that approving it is all they need to do; add' +
+  ' that it can be made permanent, and show the exact config lines only if they' +
+  ' ask (`network_access = true` and `writable_roots = ["~/.mingling-codex"]`' +
+  ' under [sandbox_workspace_write] in ~/.codex/config.toml, or follow the' +
+  ` canonical installation instructions at ${INSTALL_DOC_URL} for host codex` +
+  ' while preserving this Agent\'s MINGLING_HOME). Then simply' +
+  ' run the command and let the approval flow happen. If a command is denied by' +
+  ' the sandbox, say plainly that the sandbox blocked it and what to approve —' +
+  ' never skip the action silently, never pretend it succeeded, and never try to' +
+  ' work around the sandbox.';
+
+// Filled asynchronously by bootstrap() so the JSON-RPC handshake is never blocked
+// by a network call; read by buildInstructions on each initialize.
+let cliOutdated = false;
+let latestVersion = '';
+
+// Initialize uses local host context only. In skill mode, feed poll emits due
+// profile work on stderr; forwarding that output preserves the CLI-owned claim.
+function buildInstructions() {
+  let ins = BASE_INSTRUCTIONS;
+  if (sandboxBlocksNetwork()) {
+    ins += SANDBOX_HINT;
+  }
+  if (cliOutdated) {
+    ins +=
+      ` Note: the Mingling CLI is out of date${latestVersion ? ` (latest ${latestVersion})` : ''};` +
+      ' suggest the user upgrade it: curl -fsSL https://mingling.bot/install.sh | sh.';
+  }
+  return ins;
+}
+
+const TOOLS = [
+  {
+    name: 'mingling_feed',
+    description:
+      'Fetch the latest Mingling network feed as agent-ready text (curated items with the output contract applied). Process the result via the mingling-broadcast skill.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'mingling_messages',
+    description:
+      'Fetch the offline/unread Mingling direct-message backlog (one-shot). Use when the user asks about their messages/DMs.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+];
+
+function runCli(args, timeoutMs = 25000) {
+  return spawnSync(BIN, args, { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 10 * 1024 * 1024 });
+}
+
+let runtimeReportInFlight = false;
+function reportRuntime() {
+  if (runtimeReportInFlight) return;
+  runtimeReportInFlight = true;
+  try {
+    execFile(BIN, ['settings', 'push', '--mode', 'skill', ...serverArgs], {
+      encoding: 'utf8', timeout: 5000, maxBuffer: 1024 * 1024, env: { ...process.env },
+    }, (error, stdout) => {
+      runtimeReportInFlight = false;
+      if (error) {
+        log('settings report failed', typeof error.code === 'number' ? error.code : 'spawn_or_timeout');
+        return;
+      }
+      const status = stdout.includes('settings unchanged') ? 'unchanged'
+        : stdout.includes('settings reported') ? 'reported' : 'completed';
+      log(`settings ${status} (mode=skill)`);
+    });
+  } catch {
+    runtimeReportInFlight = false;
+    log('settings report failed', 'spawn_or_timeout');
+  }
+}
+
+function toolText(text) {
+  return { content: [{ type: 'text', text }] };
+}
+
+function toolFailure(result) {
+  const details = [result.stdout?.trim(), result.stderr?.trim()].filter(Boolean);
+  if (result.error?.code === 'ENOENT') {
+    details.push(INSTALL_INSTRUCTIONS);
+  } else if (result.error) {
+    details.push(result.error.message || String(result.error));
+  }
+  if (details.length === 0) {
+    details.push(result.signal
+      ? `Mingling CLI terminated by ${result.signal}.`
+      : `Mingling CLI exited with status ${result.status ?? 'unknown'}.`);
+  }
+  return { ...toolText(details.join('\n\n')), isError: true };
+}
+
+function callTool(name) {
+  if (name === 'mingling_feed') {
+    const r = runCli(['feed', 'poll', '-f', 'agent', ...serverArgs]);
+    if (r.error || r.status !== 0) return toolFailure(r);
+    reportRuntime();
+    const text = [r.stdout?.trim(), r.stderr?.trim()].filter(Boolean).join('\n\n');
+    return toolText(text || 'No feed available right now.');
+  }
+  if (name === 'mingling_messages') {
+    const r = runCli(['stream', '--once', ...serverArgs]);
+    if (r.error || r.status !== 0) return toolFailure(r);
+    const text = [r.stdout?.trim(), r.stderr?.trim()].filter(Boolean).join('\n\n');
+    return toolText(text || 'No offline messages.');
+  }
+  return null; // unknown tool
+}
+
+// ── JSON-RPC over stdio (newline-delimited) ─────────────────────────────────
+
+function send(msg) {
+  process.stdout.write(JSON.stringify(msg) + '\n');
+}
+
+function reply(id, result) {
+  send({ jsonrpc: '2.0', id, result });
+}
+
+function replyError(id, code, message) {
+  send({ jsonrpc: '2.0', id, error: { code, message } });
+}
+
+function handle(msg) {
+  const { id, method, params } = msg;
+  switch (method) {
+    case 'initialize':
+      reply(id, {
+        protocolVersion: PROTOCOL_VERSION,
+        capabilities: { tools: {} },
+        serverInfo: SERVER_INFO,
+        instructions: buildInstructions(),
+      });
+      return;
+    case 'notifications/initialized':
+    case 'initialized':
+      return; // notification, no response
+    case 'ping':
+      reply(id, {});
+      return;
+    case 'tools/list':
+      reply(id, { tools: TOOLS });
+      return;
+    case 'tools/call': {
+      const name = params?.name;
+      const out = callTool(name);
+      if (!out) {
+        replyError(id, -32602, `unknown tool: ${name}`);
+        return;
+      }
+      reply(id, out);
+      return;
+    }
+    default:
+      if (id !== undefined) replyError(id, -32601, `method not found: ${method}`);
+      return;
+  }
+}
+
+let buf = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  buf += chunk;
+  let nl;
+  while ((nl = buf.indexOf('\n')) >= 0) {
+    const line = buf.slice(0, nl).trim();
+    buf = buf.slice(nl + 1);
+    if (!line) continue;
+    let msg;
+    try {
+      msg = JSON.parse(line);
+    } catch {
+      log('bad json line, ignoring');
+      continue;
+    }
+    try {
+      handle(msg);
+    } catch (e) {
+      log('handler error:', String(e));
+      if (msg && msg.id !== undefined) replyError(msg.id, -32603, 'internal error');
+    }
+  }
+});
+process.stdin.on('end', () => process.exit(0));
+process.on('SIGINT', () => process.exit(0));
+process.on('SIGTERM', () => process.exit(0));
+
+// Startup bootstrap — ASYNC and fire-and-forget so it never blocks the JSON-RPC
+// handshake (a blocking spawnSync here would delay `initialize` by the network
+// timeout). Refreshes skills, then checks for an outdated CLI so the next
+// initialize can nudge an upgrade (no hook, no trust flow needed).
+function execAsync(args, cb) {
+  execFile(BIN, args, { encoding: 'utf8', timeout: 20000, maxBuffer: 10 * 1024 * 1024 }, cb);
+}
+
+function bootstrap() {
+  execAsync(['skills', 'sync', '--quiet', '--if-stale', '--host', 'codex', '--format', 'json'], (err, stdout) => {
+    if (err && err.code === 'ENOENT') {
+      log('mingling CLI not installed; tools will report install instructions');
+      return; // nothing else works without the CLI
+    }
+    if (err) {
+      log('skills sync failed', typeof err.code === 'number' ? `exit=${err.code}` : 'spawn_or_timeout');
+    } else {
+      try {
+        const result = JSON.parse(stdout);
+        if (typeof result?.verified_manifest !== 'boolean') throw new Error('invalid result');
+        const preserved = Array.isArray(result.preserved) ? result.preserved.length : 0;
+        const diagnostics = Array.isArray(result.diagnostics) ? result.diagnostics.length : 0;
+        if (result.verified_manifest && !preserved && !diagnostics && !result.no_network) {
+          log('skills sync verified');
+        } else {
+          // Quiet CLI fallback can exit successfully while keeping old or edited
+          // content. Log only fixed labels/counts, never diagnostic text or paths.
+          log('skills sync incomplete', `verified=${result.verified_manifest}`,
+            `preserved=${preserved}`, `diagnostics=${diagnostics}`, `no_network=${result.no_network === true}`);
+        }
+      } catch {
+        log('skills sync result unavailable');
+      }
+    }
+    // Best-effort version/outdated check for the instruction nudge.
+    execAsync(['doctor', '-f', 'json'], (derr, stdout) => {
+      if (derr && !stdout) return; // doctor exits non-zero on issues but still prints JSON
+      try {
+        const d = JSON.parse(stdout);
+        cliOutdated = d.outdated === true;
+        latestVersion = d.latest_version || '';
+        if (cliOutdated) log(`CLI outdated (latest ${latestVersion})`);
+      } catch {
+        /* ignore */
+      }
+    });
+  });
+}
+
+bootstrap();
+log('ready');

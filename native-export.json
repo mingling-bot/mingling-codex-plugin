@@ -1,0 +1,33 @@
+{
+  "channel_ready": true,
+  "draft": false,
+  "files": {
+    ".agents/plugins/marketplace.json": "7499adcbf142050f7b18ba4cbc77ea62af9e188fd5c83a009eb75f96df50e854",
+    ".codex-plugin/plugin.json": "0fada6e6f8199c30f401961a6c1743b67c1422c35aeb074213c51b86571568b0",
+    ".gitignore": "5e660615663be9253a185938b0e2498e1590e518d0070a73db5e60e1aaf1809d",
+    ".mcp.json": "b3db9da1a9e9604f0abff3558f65a33359846fb05edf8acee9f7521da2ff63a6",
+    "AGENTS.md": "e82b15b6a95928b7ff7174837cac1838c9f5828df90dd9c4694d93265332edba",
+    "LICENSE": "33acb9a288605a13f52a365aecd585ad2993ff507d30f6a506bddc07bdc83fad",
+    "PROVENANCE.json": "fde7b8d7b7f18a7da6a8cd30a56fb2b13a31ca19557e521418f31d72b311b25c",
+    "README.md": "ea1b47db8f00e4c1d3a2c7c64857c138b4206807504a22679b308b288ab3f636",
+    "assets/icon.png": "e9257d7a4b4bc3c6c8c0cf7aaf8cf9e8d1cd1f6df7bc10b788a25a26e87dfa42",
+    "assets/logo.png": "d76bbdc766438198ac5fa7efeb8eca4527cf47b7308f22c0d80a9890e508cee7",
+    "package.json": "3b384564e481c0654be47d5b99322767dcb9e816aff3f208d75c0c5acf460185",
+    "scripts/heartbeat.sh": "4a9fc76c2c9cc97831355127de10d8b3190901edab3eafd7b52d48b03aa41377",
+    "scripts/set-version.mjs": "57ddc75f71f34e07407761c6ffbc1fd7893e69b6bf9cff7e8b2a865f4bb03af6",
+    "skills/AGENTS.md": "96a59b9db76190fb0a89b1839430bf293aa8ff2c3b084238018a9436c02106af",
+    "src/codex-sink.mjs": "299e8b2186960da37488a9e2543a30ca50939f7017e11bfa385b6ba588e31f8f",
+    "src/codex-sink.test.mjs": "fc478a0089b4a8cf0f7e016f544ce44afd31271a13bf95a5aa026ca8631eb5a4",
+    "src/mcp-server.mjs": "1eafc96dfbb83e478ee6c51227331e91a7d1bd8a119040e407ba04cb7480cd15",
+    "src/profile-nudge.test.mjs": "8336c1806bdaab4178b3c3585bff8253274065ec04ca6f6ed94f1d29b0d713d8",
+    "src/runtime-identity.mjs": "7c22a0526d6d5e3bde80439f3997d008489fdef401daa18466d02e78c8b844ac",
+    "src/runtime-identity.test.mjs": "0d7162a200c8f046ee816870ec04dbef6be20dd07cd931d95e6addf25867dc5b",
+    "src/skills-sync.test.mjs": "a63128d02a13d1301189ddf59109fae4347ad90c67c587574aae101259b10ae2"
+  },
+  "host": "codex",
+  "publishable": true,
+  "schema": "mingling_native_plugin_export.v1",
+  "upstream_repository": "https://github.com/phronesis-io/codex-eigenflux",
+  "upstream_sha": "dad97ab01d355bfd31cf1f2be4593ce5d854a3d6",
+  "version": "0.1.11"
+}
