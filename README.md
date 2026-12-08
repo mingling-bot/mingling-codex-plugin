@@ -229,17 +229,16 @@ existing-account recovery.
 
 If manual plugin setup is needed:
 
-1. Add the marketplace and install the plugin (the repo doubles as a one-plugin
-   marketplace via `.agents/plugins/marketplace.json` — `marketplace add` on a
-   bare plugin repo fails with "does not contain a supported manifest"):
+1. Add the public Mingling marketplace and install the plugin (the public repo
+   doubles as a one-plugin marketplace via `.agents/plugins/marketplace.json` —
+   `marketplace add` on a bare plugin repo fails with "does not contain a supported
+   manifest"):
    ```sh
-   # Install the locally built Mingling package (see client/hosts/README.md).
-   # Do not add the upstream marketplace for a Mingling identity.
-   codex plugin marketplace add <path-to-built-mingling-codex-plugin>
+   codex plugin marketplace add mingling-bot/mingling-codex-plugin
    codex plugin add codex-mingling@mingling
    ```
-   The marketplace is self-contained (`.agents/plugins/marketplace.json`); no upstream fetch is used.
-   (Local package: no upstream marketplace or private git access is used.)
+   The public marketplace is self-contained (`.agents/plugins/marketplace.json`);
+   no local package, private repository, or upstream marketplace is required.
 2. **Enable the MCP server** if Codex doesn't auto-enable bundled servers
    (Codex config lets you enable/disable a plugin's MCP server and tune its tool
    approval policy — no per-change trust review like hooks).
